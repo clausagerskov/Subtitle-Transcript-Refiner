@@ -19,6 +19,33 @@ LOGGER = logging.getLogger("transcription")
 
 DEFAULT_WHISPER_MODEL = "large-v3"
 DEFAULT_SEPARATOR_MODELS_DIR = Path(__file__).resolve().parent / "models" / "UVR"
+WHISPER_LANGUAGE_NAMES = {
+    "af": "Afrikaans", "am": "Amharic", "ar": "Arabic", "as": "Assamese",
+    "az": "Azerbaijani", "ba": "Bashkir", "be": "Belarusian", "bg": "Bulgarian",
+    "bn": "Bengali", "bo": "Tibetan", "br": "Breton", "bs": "Bosnian",
+    "ca": "Catalan", "cs": "Czech", "cy": "Welsh", "da": "Danish",
+    "de": "German", "el": "Greek", "en": "English", "es": "Spanish",
+    "et": "Estonian", "eu": "Basque", "fa": "Persian", "fi": "Finnish",
+    "fo": "Faroese", "fr": "French", "gl": "Galician", "gu": "Gujarati",
+    "ha": "Hausa", "haw": "Hawaiian", "he": "Hebrew", "hi": "Hindi",
+    "hr": "Croatian", "ht": "Haitian Creole", "hu": "Hungarian", "hy": "Armenian",
+    "id": "Indonesian", "is": "Icelandic", "it": "Italian", "ja": "Japanese",
+    "jw": "Javanese", "ka": "Georgian", "kk": "Kazakh", "km": "Khmer",
+    "kn": "Kannada", "ko": "Korean", "la": "Latin", "lb": "Luxembourgish",
+    "ln": "Lingala", "lo": "Lao", "lt": "Lithuanian", "lv": "Latvian",
+    "mg": "Malagasy", "mi": "Maori", "mk": "Macedonian", "ml": "Malayalam",
+    "mn": "Mongolian", "mr": "Marathi", "ms": "Malay", "mt": "Maltese",
+    "my": "Myanmar", "ne": "Nepali", "nl": "Dutch", "nn": "Nynorsk",
+    "no": "Norwegian", "oc": "Occitan", "pa": "Punjabi", "pl": "Polish",
+    "ps": "Pashto", "pt": "Portuguese", "ro": "Romanian", "ru": "Russian",
+    "sa": "Sanskrit", "sd": "Sindhi", "si": "Sinhala", "sk": "Slovak",
+    "sl": "Slovenian", "sn": "Shona", "so": "Somali", "sq": "Albanian",
+    "sr": "Serbian", "su": "Sundanese", "sv": "Swedish", "sw": "Swahili",
+    "ta": "Tamil", "te": "Telugu", "tg": "Tajik", "th": "Thai",
+    "tk": "Turkmen", "tl": "Tagalog", "tr": "Turkish", "tt": "Tatar",
+    "uk": "Ukrainian", "ur": "Urdu", "uz": "Uzbek", "vi": "Vietnamese",
+    "yi": "Yiddish", "yo": "Yoruba", "yue": "Cantonese", "zh": "Chinese",
+}
 SEPARATOR_MODELS = {
     "uvr": "UVR-MDX-NET-Inst_HQ_4.onnx",
     "uvr_new": "UVR-MDX-NET-Inst_HQ_5.onnx",
@@ -32,6 +59,29 @@ class SubtitleSegment:
     start: float
     end: float
     text: str
+
+
+def default_initial_prompt(language: str | None) -> str | None:
+    """Return the closed-caption prompt for an explicit Whisper language."""
+    if language is None:
+        return None
+    language_code = language.lower()
+    try:
+        language_name = WHISPER_LANGUAGE_NAMES[language_code]
+    except KeyError as error:
+        raise ValueError(
+            f"cannot derive a closed-caption prompt for language code {language!r}"
+        ) from error
+    return f"{language_name} [CC]"
+
+
+def resolve_initial_prompt(
+    language: str | None, explicit_prompt: str | None
+) -> str | None:
+    """Use an explicit prompt when supplied, otherwise derive the CC default."""
+    if explicit_prompt is not None:
+        return explicit_prompt
+    return default_initial_prompt(language)
 
 
 def separator_stem_kind(path: Path) -> str | None:
@@ -415,7 +465,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("source", help="local media path or YouTube URL")
     parser.add_argument("-o", "--output", type=Path, help="output SRT path")
     parser.add_argument("--language", default="ja", help="language code; use 'auto' to detect")
-    parser.add_argument("--initial-prompt", help="optional Whisper context prompt")
+    parser.add_argument(
+        "--initial-prompt",
+        help=(
+            "Whisper context prompt (default: '<Language> [CC]' derived from "
+            "--language; pass an empty string to disable)"
+        ),
+    )
     parser.add_argument("--model", default=DEFAULT_WHISPER_MODEL, help="Whisper model name or path")
     parser.add_argument("--device", default="cuda", help="Whisper device")
     parser.add_argument("--compute-type", default="float16", help="Whisper compute type")
@@ -521,6 +577,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not 0.0 <= args.speaker_min_margin <= 2.0:
         raise ValueError("--speaker-min-margin must be between 0 and 2")
 
+    language = None if args.language.lower() == "auto" else args.language.lower()
+    initial_prompt = resolve_initial_prompt(language, args.initial_prompt)
+    LOGGER.info("Using Whisper initial prompt: %r", initial_prompt)
+
     with tempfile.TemporaryDirectory(prefix="transcription-") as temp_dir:
         work_dir = Path(temp_dir)
         extracted_audio = work_dir / "audio.mp3"
@@ -553,8 +613,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             model_size=args.model,
             device=args.device,
             compute_type=args.compute_type,
-            language=None if args.language.lower() == "auto" else args.language,
-            initial_prompt=args.initial_prompt,
+            language=language,
+            initial_prompt=initial_prompt,
             vad_filter=not args.no_vad,
             chunk_length=args.chunk_length,
             vad_threshold=args.vad_threshold,

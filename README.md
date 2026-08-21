@@ -20,8 +20,9 @@ evidence for restoring omitted or simplified speech.
   pass aimed at residual background noise.
 - Learn speaker colors from safe, non-overlapping official subtitle cues.
 - Reject uncertain speaker predictions instead of forcing a color.
-- Retain clearly spoken dialogue with `(unknown speaker)` when attribution is
-  unresolved.
+- Retain clearly spoken dialogue when attribution is unresolved. Use
+  `(unknown speaker)` only when the official track already labels speakers;
+  keep additions unlabeled when the official track is unlabeled.
 - Refine official subtitles in Codex while preserving their presentation.
 
 ## Assumptions and scope
@@ -167,6 +168,13 @@ VAD, and speaker/color attribution:
 `--start` and `--end` accept seconds, `MM:SS`, or `HH:MM:SS`. Output timestamps
 remain aligned with the original media timeline.
 
+For an explicit language, the CLI automatically supplies Whisper with the
+closed-caption initial prompt `<English language name> [CC]`. Thus
+`--language da` uses `Danish [CC]`, and `--language pl` uses `Polish [CC]`.
+Use `--initial-prompt` to override it deliberately; an explicitly empty prompt
+disables the derived default. Automatic language detection cannot derive the
+prompt and therefore leaves it unset.
+
 Useful separation choices:
 
 - `--separate both` — normal dialogue-focused run. It first passes the original
@@ -181,7 +189,9 @@ Useful separation choices:
 This division of labor is an empirical pipeline choice rather than a guarantee
 that either model will remove only one interference type. Depending on the
 mix, either stage can also attenuate speech, so retain the original mix and the
-intermediate UVR vocals stem as alternative transcription evidence.
+intermediate UVR vocals stem for focused diagnostic transcription when the
+primary two-stage evidence is ambiguous. Do not routinely transcribe the full
+requested range under every separation mode.
 
 Lower `--vad-threshold` cautiously when quiet dialogue is missing. Use
 `--no-vad` only for focused diagnostics because music and silence can produce
@@ -199,7 +209,8 @@ Launch Jupyter from the repository root:
 ```
 
 In the first code cell, set `source`, `start`, `end`, `language`, and the
-separation/VAD options. Set `speaker_attribution = True` and provide
+separation/VAD options. The notebook derives the same language-specific `[CC]`
+initial prompt as the CLI. Set `speaker_attribution = True` and provide
 `speaker_reference_srt` to enable the experimental color model. Run the settings
 cell and then the pipeline cell.
 
@@ -221,7 +232,7 @@ Use an explicit prompt when you want the complete workflow:
 ```text
 Use $subtitle-transcript-refiner.
 
-Run a complete fresh refinement of the first 10 minutes.
+Run a complete fresh refinement of the provided video.
 
 Video:
 C:\media\episode.mp4
@@ -237,8 +248,16 @@ C:\work\episode.first-10m.refined.srt
 
 Do not reuse previous evidence, stems, reports, or refined subtitles.
 Pass `--language pl` to Whisper; do not rely on automatic language detection.
-Run extraction, both separation stages, VAD, Whisper, speaker attribution,
-cue-by-cue comparison, SRT editing, validation, and a review report.
+Use the derived `Polish [CC]` initial prompt; do not pass the literal placeholder
+`Language [CC]`.
+Run one full-range primary evidence pass using extraction, the chained
+UVR -> MelBand separation (`--separate both`), VAD, and Whisper. "Run every
+stage" refers to this primary chain; do not also run full-range UVR-only,
+original-mix, altered-VAD, or no-VAD variants by default. Use those modes only
+for short padded windows around cues whose primary evidence is missing,
+damaged, or contradictory. Then run speaker-attribution preflight and any
+eligible attribution, cue-by-cue comparison, SRT editing, validation, and a
+review report.
 Never overwrite the official subtitle file. Do not stop after generating
 transcription evidence.
 ```
@@ -246,7 +265,9 @@ transcription evidence.
 The agent reviews coherent cue groups, compares fresh ASR with the official
 wording, preserves established speaker styling, and records material
 uncertainties. Missing dialogue is not discarded solely because its speaker is
-unknown; it remains uncolored with the `(unknown speaker)` prefix.
+unknown. It remains uncolored with the `(unknown speaker)` prefix when the
+official track labels speakers; if the official track has no speaker labels,
+the added dialogue remains plain and unprefixed.
 
 For a whole episode, request the entire episode instead of a time range. Expect
 substantially longer separation, transcription, and human-review-equivalent

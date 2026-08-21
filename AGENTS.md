@@ -26,12 +26,17 @@ Inspect CLI changes with:
 
 For meaningful audio-pipeline changes, supplement mocked tests with a short real-media smoke test. Avoid rerunning expensive separation stages when existing stems can establish the same invariant.
 
+For agent-driven, long-running audio jobs, keep progress observable. Launch commands that use tqdm or another carriage-return progress display in an interactive PTY and run Python unbuffered (for PowerShell, set `$env:PYTHONUNBUFFERED = '1'`). Relay progress emitted by the process, such as chunk counts, percentages, and stage transitions. Clearly label process-liveness checks as inference; a running process or increasing CPU time does not establish how far a stage has progressed. If a new environment produces no visible progress, stop before committing to an episode-scale run and verify the invocation with a short smoke test.
+
+Before starting expensive work, create and verify the isolated output directory, enable fail-fast shell behavior (for PowerShell, `$ErrorActionPreference = 'Stop'`), and complete cheap input, language, media-range, and speaker-reference preflight checks. Do not allow a failed setup command to fall through into separation or transcription.
+
 # Transcription invariants
 
 - Partial transcription must process only the requested audio range while returning SRT timestamps aligned to the original media timeline.
 - Chained source separation must pass the vocals stem from one stage into the next. Classify the final separator-added stem label; an earlier `(Vocals)` substring in a chained filename is not sufficient.
 - Long-form decoding should retain VAD and anti-hallucination controls unless evidence supports changing them.
-- Experimental speaker attribution is opt-in. Enroll only from single-speaker, non-overlapping official cues and retain confidence rejection; never force a color assignment below threshold. Retain clearly audible dialogue even when its speaker is unresolved, leaving it uncolored and marking it `(unknown speaker)` when it has no corresponding official cue.
+- With an explicit Whisper language, derive the default initial prompt as `<English language name> [CC]` (for example, `da` becomes `Danish [CC]`) to bias evidence toward verbatim closed-caption transcription. Preserve `--initial-prompt` as an explicit override, including an empty override that disables the derived prompt. Automatic language detection has no derived prompt.
+- Experimental speaker attribution is opt-in. Enroll only from single-speaker, non-overlapping official cues and retain confidence rejection; never force a color assignment below threshold. Retain clearly audible dialogue even when its speaker is unresolved. If the official SRT uses colors or explicit speaker labels, leave unresolved added dialogue uncolored and mark it `(unknown speaker)`; if the official SRT has no speaker-label convention, add the dialogue as ordinary unlabeled text without that prefix.
 - The CLI must work for local media and supported YouTube URLs. Manual notebook behavior should match the CLI defaults unless the notebook clearly exposes an experimental override.
 
 # Subtitle-refinement goal

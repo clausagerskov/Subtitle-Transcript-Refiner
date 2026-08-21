@@ -12,7 +12,7 @@
 
 Treat styled spans and styled lines as speaker ownership. Edit words inside the existing wrapper rather than rebuilding or reordering tags. Put newly restored words inside the color/style span belonging to the speaker who says them. Do not decide speaker identity from ASR text alone; use the official styling, dialogue turn order, and audio.
 
-When clearly audible dialogue has no corresponding official cue and its speaker cannot be established, keep the dialogue uncolored and prefix it `(unknown speaker)`. Do not omit it merely because attribution is uncertain. If an official cue already provides speaker styling, preserve that styling instead of adding the unknown marker.
+First determine whether the official SRT establishes a speaker-label convention through colors, explicit names, or comparable speaker markers. When clearly audible dialogue has no corresponding official cue and its speaker cannot be established, do not omit it merely because attribution is uncertain. If the official track labels speakers, keep the added dialogue uncolored and prefix it `(unknown speaker)`. If the official track does not label speakers, add the dialogue as ordinary unlabeled text without the prefix. If an official cue already provides speaker styling, preserve that styling instead of adding the unknown marker.
 
 When one cue contains two speakers, preserve each speaker's line and styling. If ASR merges their speech, split the recovered wording according to audible turns and the official speaker boundaries.
 

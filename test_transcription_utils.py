@@ -17,6 +17,40 @@ from speaker_attribution import (
 
 
 class TranscriptionUtilsTests(unittest.TestCase):
+    def test_derives_language_specific_closed_caption_prompt(self) -> None:
+        self.assertEqual(transcription.default_initial_prompt("da"), "Danish [CC]")
+        self.assertEqual(transcription.default_initial_prompt("PL"), "Polish [CC]")
+
+    def test_explicit_initial_prompt_overrides_closed_caption_default(self) -> None:
+        self.assertEqual(
+            transcription.resolve_initial_prompt("da", "Danish names: Varnæs"),
+            "Danish names: Varnæs",
+        )
+        self.assertEqual(transcription.resolve_initial_prompt("da", ""), "")
+
+    def test_auto_language_has_no_derived_initial_prompt(self) -> None:
+        self.assertIsNone(transcription.default_initial_prompt(None))
+
+    def test_rejects_unknown_language_for_derived_prompt(self) -> None:
+        with self.assertRaisesRegex(ValueError, "cannot derive"):
+            transcription.default_initial_prompt("invalid")
+
+    @patch("transcription_utils.write_srt")
+    @patch("transcription_utils.transcribe_audio", return_value=[])
+    @patch("transcription_utils.apply_source_separation", return_value=Path("vocals.wav"))
+    @patch("transcription_utils.prepare_audio", return_value="episode")
+    def test_main_passes_derived_prompt_to_whisper(
+        self, prepare_audio, apply_source_separation, transcribe_audio, write_srt
+    ) -> None:
+        transcription.main(
+            ["video.mp4", "--language", "da", "--separate", "none", "-o", "result.srt"]
+        )
+
+        self.assertEqual(transcribe_audio.call_args.kwargs["language"], "da")
+        self.assertEqual(
+            transcribe_audio.call_args.kwargs["initial_prompt"], "Danish [CC]"
+        )
+
     def test_recognizes_supported_youtube_urls(self) -> None:
         self.assertTrue(transcription.is_youtube_url("https://youtu.be/example"))
         self.assertTrue(
