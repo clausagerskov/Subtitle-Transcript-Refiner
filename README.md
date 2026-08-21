@@ -1,6 +1,6 @@
 # Subtitle Transcript Refiner
 
-A from-scratch toolkit for producing more verbatim subtitles from part or all
+A toolkit for producing more verbatim subtitles from part or all
 of a video. It combines `faster-whisper`, voice activity detection, optional
 two-stage vocal isolation, and conservative episode-local speaker/color
 attribution.
