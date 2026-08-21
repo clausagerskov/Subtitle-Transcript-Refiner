@@ -247,7 +247,7 @@ Spoken language:
 Polish (`pl`)
 
 Output:
-C:\{WORKING_DIR}\episode.first-10m.refined.srt
+C:\{WORKING_DIR}\episode.refined.srt
 
 Do not reuse previous evidence, stems, reports, or refined subtitles.
 Pass `--language {language code}` to Whisper; do not rely on automatic language detection.
