@@ -121,6 +121,69 @@ class TranscriptionUtilsTests(unittest.TestCase):
         )
         self.assertTrue(run.call_args.kwargs["check"])
 
+    @patch("transcription_utils.write_srt")
+    @patch("transcription_utils.transcribe_audio", return_value=[])
+    @patch("transcription_utils.apply_source_separation", return_value=Path("audio.wav"))
+    @patch("transcription_utils.extract_audio_range")
+    @patch("transcription_utils.prepare_audio")
+    def test_diagnostic_windows_reuse_one_verified_audio_extraction(
+        self,
+        prepare_audio,
+        extract_audio_range,
+        apply_source_separation,
+        transcribe_audio,
+        write_srt,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "episode.mp4"
+            cache = root / "run" / "source-audio.mp3"
+            source.write_bytes(b"video")
+
+            def create_cache(_source, output_path):
+                output_path.write_bytes(b"audio")
+                return "episode"
+
+            prepare_audio.side_effect = create_cache
+            common = [
+                str(source),
+                "--audio-cache",
+                str(cache),
+                "--language",
+                "pl",
+                "--separate",
+                "none",
+            ]
+            transcription.main(
+                [*common, "--start", "10", "--end", "20", "-o", str(root / "a.srt")]
+            )
+            transcription.main(
+                [*common, "--start", "30", "--end", "40", "-o", str(root / "b.srt")]
+            )
+
+            self.assertEqual(prepare_audio.call_count, 1)
+            self.assertEqual(extract_audio_range.call_count, 2)
+            self.assertTrue(transcription.audio_cache_provenance_path(cache).is_file())
+
+    @patch("transcription_utils.prepare_audio")
+    def test_audio_cache_rejects_different_source(self, prepare_audio) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            first = root / "first.mp4"
+            second = root / "second.mp4"
+            cache = root / "source-audio.mp3"
+            first.write_bytes(b"first")
+            second.write_bytes(b"second")
+
+            def create_cache(_source, output_path):
+                output_path.write_bytes(b"audio")
+                return "episode"
+
+            prepare_audio.side_effect = create_cache
+            transcription.prepare_audio_with_cache(str(first), cache)
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                transcription.prepare_audio_with_cache(str(second), cache)
+
     def test_writes_srt(self) -> None:
         segments = [transcription.SubtitleSegment(1.25, 2.5, "Example text")]
         with tempfile.TemporaryDirectory() as temp_dir:

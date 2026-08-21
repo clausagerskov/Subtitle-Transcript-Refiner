@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import math
 import re
@@ -178,6 +179,73 @@ def prepare_audio(source: str, output_path: Path) -> str:
     input_path = Path(source).expanduser().resolve()
     extract_local_audio(input_path, output_path)
     return input_path.stem
+
+
+def source_audio_provenance(source: str) -> dict[str, object]:
+    """Return source identity fields for a run-local extracted-audio cache."""
+    if is_youtube_url(source):
+        return {"kind": "youtube", "source": source}
+
+    input_path = Path(source).expanduser().resolve()
+    if not input_path.is_file():
+        raise FileNotFoundError(f"Input file does not exist: {input_path}")
+    stat = input_path.stat()
+    return {
+        "kind": "local",
+        "source": str(input_path),
+        "size": stat.st_size,
+        "mtime_ns": stat.st_mtime_ns,
+    }
+
+
+def audio_cache_provenance_path(cache_path: Path) -> Path:
+    """Return the provenance sidecar path for an extracted-audio cache."""
+    return cache_path.with_name(f"{cache_path.name}.provenance.json")
+
+
+def prepare_audio_with_cache(source: str, cache_path: Path) -> str:
+    """Create or safely reuse one extracted-audio file within a refinement run."""
+    cache_path = cache_path.expanduser().resolve()
+    provenance_path = audio_cache_provenance_path(cache_path)
+    expected_source = source_audio_provenance(source)
+
+    if cache_path.exists():
+        if not cache_path.is_file():
+            raise ValueError(f"Audio cache is not a file: {cache_path}")
+        if not provenance_path.is_file():
+            raise ValueError(
+                f"Audio cache has no provenance sidecar: {provenance_path}"
+            )
+        try:
+            provenance = json.loads(provenance_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            raise ValueError(
+                f"Audio cache provenance is unreadable: {provenance_path}"
+            ) from error
+        if provenance.get("source") != expected_source:
+            raise ValueError(
+                "Audio cache provenance does not match the requested source; "
+                "use a new cache path for this run"
+            )
+        title = str(provenance.get("title") or "transcription")
+        LOGGER.info("Reusing verified extracted audio from %s", cache_path)
+        return title
+
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    title = prepare_audio(source, cache_path)
+    if not cache_path.is_file():
+        raise RuntimeError(f"Audio extraction did not create cache file: {cache_path}")
+    provenance_path.write_text(
+        json.dumps(
+            {"schema_version": 1, "source": expected_source, "title": title},
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    LOGGER.info("Cached extracted audio with provenance at %s", cache_path)
+    return title
 
 
 def mute_audio_intervals(
@@ -464,6 +532,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("source", help="local media path or YouTube URL")
     parser.add_argument("-o", "--output", type=Path, help="output SRT path")
+    parser.add_argument(
+        "--audio-cache",
+        type=Path,
+        help=(
+            "run-local extracted audio path; create once and reuse for bounded "
+            "windows after verifying its source-provenance sidecar"
+        ),
+    )
     parser.add_argument("--language", default="ja", help="language code; use 'auto' to detect")
     parser.add_argument(
         "--initial-prompt",
@@ -583,8 +659,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     with tempfile.TemporaryDirectory(prefix="transcription-") as temp_dir:
         work_dir = Path(temp_dir)
-        extracted_audio = work_dir / "audio.mp3"
-        title = prepare_audio(args.source, extracted_audio)
+        if args.audio_cache is not None:
+            extracted_audio = args.audio_cache
+            title = prepare_audio_with_cache(args.source, extracted_audio)
+        else:
+            extracted_audio = work_dir / "audio.mp3"
+            title = prepare_audio(args.source, extracted_audio)
 
         prepared_audio = extracted_audio
         if args.start is not None or args.end is not None:

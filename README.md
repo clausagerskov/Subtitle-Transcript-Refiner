@@ -154,6 +154,7 @@ VAD, and speaker/color attribution:
 
 ```powershell
 .\.venv\Scripts\python.exe transcription_utils.py "C:\media\episode.mp4" `
+  --audio-cache ".\outputs\fresh-run\source-audio.mp3" `
   --start 00:00 --end 10:00 `
   --language pl `
   --separate both `
@@ -167,6 +168,12 @@ VAD, and speaker/color attribution:
 
 `--start` and `--end` accept seconds, `MM:SS`, or `HH:MM:SS`. Output timestamps
 remain aligned with the original media timeline.
+
+For a refinement run with multiple bounded diagnostics, pass the same new
+run-local `--audio-cache` path to the primary command and every diagnostic. The
+first command extracts the source audio and writes a provenance sidecar; later
+commands verify that sidecar and cut only their requested ranges from the cached
+audio. A provenance mismatch fails instead of silently reusing another source.
 
 For an explicit language, the CLI automatically supplies Whisper with the
 closed-caption initial prompt `<English language name> [CC]`. Thus
@@ -260,12 +267,13 @@ original-mix, or altered-VAD variants by default. For short padded windows
 around cues whose primary evidence is missing, damaged, or contradictory, keep
 VAD enabled and vary its threshold, minimum speech duration, or minimum silence
 duration as appropriate; do not use `--no-vad`. Then run speaker-attribution preflight and any
-eligible attribution, cue-by-cue comparison, SRT editing, validation, and a
-review report. Before completion, run the full-range semantic audit and account
+eligible attribution, cue-by-cue comparison, SRT editing, and validation.
+Before completion, run the full-range semantic audit and account
 for every evidence-only word span: restore audio-supported words, or explicitly
-exclude false evidence with a concrete reason. Require zero pending audit items.
+mark unsupported or contradicted evidence `excluded`. Require zero pending audit items.
 Never overwrite the official subtitle file. Do not stop after generating
-transcription evidence.
+transcription evidence. Keep evidence and audit artifacts internal; the refined
+SRT is the only user-facing deliverable. Do not create a review report.
 ```
 
 The agent reviews coherent cue groups, compares fresh ASR with the official

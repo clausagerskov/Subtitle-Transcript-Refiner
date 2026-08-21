@@ -18,6 +18,7 @@ TIMESTAMP = re.compile(
 )
 TAG = re.compile(r"<[^>]+>|\{\\[^}]+\}")
 WORD = re.compile(r"[^\W_]+(?:[\'\u2019-][^\W_]+)*", re.UNICODE)
+UNKNOWN_SPEAKER = re.compile(r"\(unknown speaker\)", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -70,7 +71,7 @@ def parse_srt(path: Path) -> list[Cue]:
 
 
 def tokens(text: str) -> list[str]:
-    plain = TAG.sub(" ", text)
+    plain = UNKNOWN_SPEAKER.sub(" ", TAG.sub(" ", text))
     return [match.group(0).casefold().replace("\u2019", "'") for match in WORD.finditer(plain)]
 
 
@@ -83,8 +84,8 @@ def missing_spans(evidence: list[str], refined: list[str]) -> list[str]:
     return spans
 
 
-def candidate_id(cue: Cue, spans: list[str]) -> str:
-    key = f"{cue.identifier}|{cue.start:.3f}|{cue.end:.3f}|{'|'.join(spans)}"
+def candidate_id(cue: Cue, span: str) -> str:
+    key = f"{cue.identifier}|{cue.start:.3f}|{cue.end:.3f}|{span}"
     return hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
 
 
@@ -106,7 +107,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--require-complete",
         action="store_true",
-        help="exit nonzero while any candidate lacks an exclusion reason",
+        help="exit nonzero while any candidate remains pending",
     )
     return parser
 
@@ -138,14 +139,13 @@ def main() -> int:
         spans = missing_spans(tokens(evidence_cue.text), tokens(refined_text))
         if not spans:
             continue
-        identifier = candidate_id(evidence_cue, spans)
-        prior = existing.get(identifier, {})
-        status = prior.get("status", "pending")
-        reason = prior.get("reason", "")
-        if status not in {"pending", "excluded"}:
-            status, reason = "pending", ""
-        candidates.append(
-            {
+        for span in spans:
+            identifier = candidate_id(evidence_cue, span)
+            prior = existing.get(identifier, {})
+            status = prior.get("status", "pending")
+            if status not in {"pending", "excluded"}:
+                status = "pending"
+            candidate: dict[str, object] = {
                 "id": identifier,
                 "evidence_cue": evidence_cue.identifier,
                 "start": evidence_cue.start,
@@ -153,18 +153,12 @@ def main() -> int:
                 "evidence_text": evidence_cue.text,
                 "refined_cues": [cue.identifier for cue in overlaps],
                 "refined_text": refined_text,
-                "evidence_only_spans": spans,
+                "evidence_only_spans": [span],
                 "status": status,
-                "reason": reason,
             }
-        )
+            candidates.append(candidate)
 
     pending = [candidate for candidate in candidates if candidate["status"] == "pending"]
-    invalid_exclusions = [
-        candidate
-        for candidate in candidates
-        if candidate["status"] == "excluded" and not str(candidate["reason"]).strip()
-    ]
     payload = {
         "refined": str(args.refined.resolve()),
         "evidence": str(args.evidence.resolve()),
@@ -172,18 +166,16 @@ def main() -> int:
         "candidate_count": len(candidates),
         "pending_count": len(pending),
         "excluded_count": len(candidates) - len(pending),
-        "invalid_exclusion_count": len(invalid_exclusions),
         "candidates": candidates,
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     print(
-        f"Semantic audit: {len(candidates)} candidates, "
-        f"{len(pending)} pending, {len(invalid_exclusions)} invalid exclusions"
+        f"Semantic audit: {len(candidates)} candidates, {len(pending)} pending"
     )
     print(f"Report: {args.output.resolve()}")
-    if args.require_complete and (pending or invalid_exclusions):
+    if args.require_complete and pending:
         print("Semantic completeness gate failed.", file=sys.stderr)
         return 2
     return 0
