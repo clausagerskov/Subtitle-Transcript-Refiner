@@ -1,0 +1,59 @@
+# Python environments and caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Downloaded models and model weights
+models/
+*.ckpt
+*.onnx
+*.pt
+*.pth
+*.safetensors
+
+# Generated media, stems, subtitles, and diagnostics
+outputs/
+separation-*/
+trash/
+*.wav
+*.mp3
+*.m4a
+*.aac
+*.flac
+*.ogg
+*.opus
+*.mp4
+*.mkv
+*.mov
+*.webm
+*.srt
+*.vtt
+*.speakers.json
+
+# Logs and temporary files
+*.log
+*.tmp
+*.temp
+~$*
