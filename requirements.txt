@@ -1,0 +1,9 @@
+audio-separator[gpu]
+faster-whisper
+jupyterlab
+librosa
+numpy
+pydub
+scikit-learn
+torch
+yt-dlp

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Subtitle Transcript Refiner"
+  short_description: "Refine official subtitles against media audio"
+  default_prompt: "Use $subtitle-transcript-refiner to improve this official subtitle file against its video while preserving timing and styling."

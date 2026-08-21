@@ -1,0 +1,25 @@
+---
+name: subtitle-transcript-refiner
+description: Refine existing SRT subtitles against their source video or audio, restoring omitted or simplified speech while preserving official cue timing, line structure, speaker colors, and markup. Use for evidence-based subtitle correction, not for generating unrelated subtitles from scratch.
+---
+
+# Subtitle Transcript Refiner
+
+Improve an official subtitle track toward verbatim closed captions. Treat the official SRT as the formatting and speaker-attribution authority; treat transcription and audio as evidence for the spoken words.
+
+## Required inputs
+
+Locate the official `.srt`, matching media, and the scratch-built transcription project containing `transcription_utils.py`. Never overwrite the official subtitle file. Write a sibling working file such as `<name>.refined.srt` unless the user specifies another destination.
+
+Before editing SRT content, read [references/srt-preservation.md](references/srt-preservation.md). For an episode-scale review or transcription command selection, also read [references/review-workflow.md](references/review-workflow.md).
+
+## Review loop
+
+1. Inspect a coherent group of roughly 2–6 adjacent cues with `scripts/inspect_srt.py`. Use padding around its reported window so words cut by cue boundaries remain audible.
+2. Obtain transcription evidence for the window. Prefer an already-generated transcript or vocal stem. Generate episode-sized or multi-minute evidence batches instead of reloading Whisper and rerunning separation for every cue.
+3. Compare the official wording, ASR wording, neighboring cues, and speaker formatting. Restore audible omissions, repetitions, self-corrections, names, and grammatical endings. Remove no official wording unless the audio contradicts it.
+4. Preserve cue numbers, timestamps, ordering, line breaks, and style/color ownership by default. Redistribute words across adjacent cues only when needed for accurate sentence continuity and without assigning them to the wrong styled speaker.
+5. Apply high-confidence corrections to the working copy. For uncertain words, retry with a padded window, another source variant (`none`, `uvr`, or `both`), or a useful prompt. If ambiguity remains, leave the official text intact and record the cue for human review. If clearly audible dialogue is absent from the official subtitles but its speaker remains unresolved, retain the dialogue without color and prefix it `(unknown speaker)`; never omit speech solely because its speaker is unknown.
+6. Reparse the edited file with `scripts/inspect_srt.py` and check the changed cue group before continuing.
+
+Do not paste raw Whisper segmentation over the official SRT. Do not infer dialogue from plot context alone. Report the output path, cue range reviewed, material uncertainties, and which transcription source supported the edits.
