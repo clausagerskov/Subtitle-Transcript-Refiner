@@ -193,9 +193,12 @@ intermediate UVR vocals stem for focused diagnostic transcription when the
 primary two-stage evidence is ambiguous. Do not routinely transcribe the full
 requested range under every separation mode.
 
-Lower `--vad-threshold` cautiously when quiet dialogue is missing. Use
-`--no-vad` only for focused diagnostics because music and silence can produce
-hallucinations.
+Keep VAD enabled during refinement diagnostics. If quiet or brief dialogue is
+missing, retry only a short padded window while varying `--vad-threshold`,
+`--vad-min-speech-ms`, or `--vad-min-silence-ms`. Raise the threshold or minimum
+speech duration when non-speech produces false positives. The low-level CLI
+still exposes `--no-vad` for manual experimentation, but agent refinement does
+not use it.
 
 The CLI creates transcription evidence. It does not automatically rewrite an
 official subtitle file; use agent mode for evidence-based refinement.
@@ -244,20 +247,23 @@ Spoken language:
 Polish (`pl`)
 
 Output:
-C:\work\episode.first-10m.refined.srt
+C:\{WORKING_DIR}\episode.first-10m.refined.srt
 
 Do not reuse previous evidence, stems, reports, or refined subtitles.
-Pass `--language pl` to Whisper; do not rely on automatic language detection.
-Use the derived `Polish [CC]` initial prompt; do not pass the literal placeholder
+Pass `--language {language code}` to Whisper; do not rely on automatic language detection.
+Use the derived `{LANGUAGE} [CC]` initial prompt; do not pass the literal placeholder
 `Language [CC]`.
 Run one full-range primary evidence pass using extraction, the chained
 UVR -> MelBand separation (`--separate both`), VAD, and Whisper. "Run every
 stage" refers to this primary chain; do not also run full-range UVR-only,
-original-mix, altered-VAD, or no-VAD variants by default. Use those modes only
-for short padded windows around cues whose primary evidence is missing,
-damaged, or contradictory. Then run speaker-attribution preflight and any
+original-mix, or altered-VAD variants by default. For short padded windows
+around cues whose primary evidence is missing, damaged, or contradictory, keep
+VAD enabled and vary its threshold, minimum speech duration, or minimum silence
+duration as appropriate; do not use `--no-vad`. Then run speaker-attribution preflight and any
 eligible attribution, cue-by-cue comparison, SRT editing, validation, and a
-review report.
+review report. Before completion, run the full-range semantic audit and account
+for every evidence-only word span: restore audio-supported words, or explicitly
+exclude false evidence with a concrete reason. Require zero pending audit items.
 Never overwrite the official subtitle file. Do not stop after generating
 transcription evidence.
 ```
@@ -268,6 +274,14 @@ uncertainties. Missing dialogue is not discarded solely because its speaker is
 unknown. It remains uncolored with the `(unknown speaker)` prefix when the
 official track labels speakers; if the official track has no speaker labels,
 the added dialogue remains plain and unprefixed.
+
+The final semantic audit is deliberately separate from SRT validation. The
+validator checks structure, timestamps, and formatting; the audit catches
+valid-looking textual omissions. Run
+`.agents/skills/subtitle-transcript-refiner/scripts/semantic_audit.py` with the
+refined and evidence SRTs, record dispositions in its JSON report, rerun it after
+edits, and use `--require-complete` as the completion gate. Restored words must
+disappear from a fresh audit; they cannot merely be marked resolved.
 
 For a whole episode, request the entire episode instead of a time range. Expect
 substantially longer separation, transcription, and human-review-equivalent
