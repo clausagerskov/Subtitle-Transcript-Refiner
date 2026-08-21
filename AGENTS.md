@@ -1,6 +1,6 @@
 # Project identity
 
-This repository is a from-scratch transcription and subtitle-refinement project. It is not a fork of Whisper-WebUI and must not assume the upstream Whisper-WebUI package structure, APIs, Gradio interface, or compatibility requirements. The directory and README history may still contain that name, but the code in this workspace is authoritative.
+This repository is a transcription and subtitle-refinement project. 
 
 # Architecture
 
