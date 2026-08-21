@@ -2,7 +2,7 @@
 
 ## Build evidence efficiently
 
-The project is a scratch implementation, not upstream Whisper-WebUI. Run commands from the project containing `transcription_utils.py`.
+Run commands from the project containing `transcription_utils.py`.
 
 Use `transcribe.ipynb` for manual experiments and stem inspection. Use `transcription_utils.py` for repeatable runs. For example:
 
