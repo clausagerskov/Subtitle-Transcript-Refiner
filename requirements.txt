@@ -1,9 +1,14 @@
 audio-separator[gpu]
 faster-whisper
+filelock
 jupyterlab
+langgraph>=1.2,<2
+langsmith
 librosa
 numpy
+pydantic>=2,<3
 pydub
 scikit-learn
+sherpa-onnx>=2.0.3,<3
 torch
 yt-dlp

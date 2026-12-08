@@ -1,19 +1,239 @@
 import argparse
+import hashlib
+import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import call, patch
 
 import transcription_utils as transcription
+from speaker_diarization import EMBEDDING_MODEL, assign_speakers
 from speaker_attribution import (
     DEFAULT_SPEAKER,
+    ReferenceCue,
     SpeakerPrediction,
     SpeakerColorModel,
     exclude_overlapping_references,
     parse_reference_srt,
     parse_srt_spans,
+    speaker_plot_cues,
     styled_text,
+    train_attributor,
 )
+
+
+class SpeakerPlotTests(unittest.TestCase):
+    @patch("faster_whisper.audio.decode_audio")
+    def test_insufficient_references_are_rejected_before_decoding(self, decode) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            reference = Path(folder) / "reference.srt"
+            reference.write_text("1\n00:00:00,000 --> 00:00:02,000\nOne speaker.\n",
+                                 encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "at least two labels"):
+                train_attributor(Path("source.mp4"), reference)
+        decode.assert_not_called()
+
+    @patch("sklearn.manifold.TSNE")
+    @patch("speaker_attribution.train_attributor")
+    def test_projection_preserves_rejection_and_cues_without_features(self, train, tsne) -> None:
+        import numpy as np
+
+        model = SpeakerColorModel(np.array([[0., 0.], [1., 1.]]), ["#ff0000", "#00ff00"],
+                                  min_confidence=0.8, min_margin=0.2)
+        train.return_value = SimpleNamespace(
+            model=model,
+            reference_cues=(ReferenceCue("1", 0, 1, "#ff0000", "Reference one"),
+                            ReferenceCue("2", 1, 2, "#00ff00", "Reference two")),
+            predict_with_feature=lambda start, end, text: (
+                SpeakerPrediction(start, end, text, "#ff0000", 0.6, 0.2, False, "below_threshold"),
+                np.array([0.3, 0.3]),
+            ) if text == "Uncertain" else (
+                SpeakerPrediction(start, end, text, None, None, None, False, "too_short"),
+                None,
+            ),
+        )
+        tsne.return_value.fit_transform.return_value = np.array([[0, 0], [1, 1], [2, 2]])
+        samples = speaker_plot_cues(Path("source.mp4"), Path("reference.srt"), [
+            transcription.SubtitleCue("1", 2, 3, "Uncertain"),
+            transcription.SubtitleCue("2", 3, 3.2, "Short"),
+        ])
+        self.assertEqual([sample.identifier for sample in samples], ["1", "2", "1", "2"])
+        self.assertEqual([sample.position for sample in samples], [(0., 0.), (1., 1.), (2., 2.), None])
+        self.assertEqual(samples[0].prediction.label, "#ff0000")
+        self.assertFalse(samples[2].prediction.accepted)
+        self.assertEqual(samples[3].prediction.reason, "too_short")
+        np.testing.assert_allclose(tsne.return_value.fit_transform.call_args.args[0],
+                                   [[-1., -1.], [1., 1.], [-0.4, -0.4]])
+
+
+class AnonymousSpeakerTests(unittest.TestCase):
+    @patch("sherpa_onnx.FastClustering")
+    @patch("sherpa_onnx.SpeakerEmbeddingExtractor")
+    @patch("speaker_diarization.extract_cue_audio")
+    def test_extracts_only_official_cues_and_groups_embeddings_together(
+        self, extract_audio, make_extractor, make_cluster,
+    ) -> None:
+        import numpy as np
+
+        cue = transcription.SubtitleCue
+        media = Path("video.mp4")
+        official = [
+            cue("5", 10, 12, '<font color="#ff0000">Hello there.</font>\nGood evening.'),
+            cue("9", 15, 16, "Silence."),
+            cue("10", 20, 20.2, "Short."),
+            cue("11", 30, 31, "Same speaker."),
+            cue("12", 40, 41, "Another speaker."),
+        ]
+        extract_audio.side_effect = [
+            np.ones(32000), np.zeros(16000), np.ones(16000), np.ones(16000),
+        ]
+        extractor = make_extractor.return_value
+        extractor.is_ready.return_value = True
+        extractor.compute.side_effect = [[1, 0], [1, 0], [0, 1]]
+        make_cluster.return_value.return_value = [17, 17, 9]
+        with tempfile.TemporaryDirectory() as folder, patch.dict(
+            os.environ, {"SUBTITLE_DIARIZATION_MODELS": folder}
+        ):
+            (Path(folder) / EMBEDDING_MODEL).touch()
+            result = assign_speakers(media, official, progress=lambda _: None)
+        self.assertEqual(extract_audio.call_args_list, [
+            call(media, 10, 12), call(media, 15, 16), call(media, 30, 31), call(media, 40, 41),
+        ])
+        self.assertEqual([cue.label for cue in result],
+                         ["Speaker 1", "Unknown", "Unknown", "Speaker 1", "Speaker 2"])
+        self.assertEqual([(cue.start, cue.end) for cue in result],
+                         [(cue.start, cue.end) for cue in official])
+        self.assertEqual(result[0].text, '<font color="#ff0000">Hello there.</font>\nGood evening.')
+        make_cluster.return_value.assert_called_once()
+        np.testing.assert_array_equal(make_cluster.return_value.call_args.args[0],
+                                      [[1, 0], [1, 0], [0, 1]])
+
+    def test_word_timing_sidecar_uses_original_timeline_and_matches_srt_hash(self) -> None:
+        word = transcription.SubtitleWord(0.5, 1, "Hello")
+        segments = transcription.offset_segments(
+            [transcription.SubtitleSegment(0, 1, "Hello", (word,))], 30
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "transcript.srt"
+            transcription.write_srt(segments, path)
+            transcription.write_word_timings(segments, path)
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            self.assertEqual(transcription.read_word_timings(path, digest, 1),
+                             ((transcription.SubtitleWord(30.5, 31, "Hello"),),))
+            self.assertEqual(transcription.read_word_timings(path, "different", 1), ())
+
+            confidence = transcription.SubtitleConfidence(-0.4, 0.1)
+            segments = transcription.offset_segments([transcription.SubtitleSegment(
+                0, 1, "Hello", (transcription.SubtitleWord(0.5, 1, "Hello", 0.95),), confidence,
+            )], 30)
+            transcription.write_word_timings(segments, path)
+            self.assertEqual(transcription.read_subtitle_diagnostics(path, digest, 1), (
+                ((transcription.SubtitleWord(30.5, 31, "Hello", 0.95),),), (confidence,),
+            ))
+
+
+class SubtitleMatchingTests(unittest.TestCase):
+    def test_reads_srt_with_crlf_and_preserves_markup(self) -> None:
+        cues = transcription.parse_srt(
+            "\ufeff7\r\n00:00:02,000 --> 00:00:03,250\r\n"
+            "<i>First line</i>\r\nSecond line\r\n\r\n\r\n"
+            "9\r\n00:00:04,000 --> 00:00:05,000\r\nNext"
+        )
+        self.assertEqual(cues[0], transcription.SubtitleCue(
+            "7", 2, 3.25, "<i>First line</i>\nSecond line"
+        ))
+        self.assertEqual(cues[1].identifier, "9")
+
+    def test_rejects_non_srt_and_reversed_timing(self) -> None:
+        for text in ("WEBVTT", "1\n00:00:05,000 --> 00:00:04,000\nInvalid"):
+            with self.subTest(text=text):
+                with self.assertRaises(ValueError):
+                    transcription.parse_srt(text)
+
+    def test_groups_adjacent_transcript_cues(self) -> None:
+        cue = transcription.SubtitleCue
+        official = [cue("5", 10, 14, "<i>Where are we going now?</i>")]
+        transcript = [cue("8", 10, 12, "Where are we"), cue("9", 12, 14, "going now.")]
+        matches = transcription.match_subtitle_cues(official, transcript)
+        self.assertEqual(matches[0].transcript_rows, (0, 1))
+        self.assertTrue(matches[0].automatic)
+
+    def test_links_fuzzy_text_despite_an_inserted_word(self) -> None:
+        cue = transcription.SubtitleCue
+        official = [cue("1", 10, 12, "Shut the door, please.")]
+        transcript = [cue("1", 10, 12, "Shut the back door please.")]
+        match = transcription.match_subtitle_cues(official, transcript)[0]
+        self.assertEqual(match.transcript_rows, (0,))
+        self.assertTrue(match.automatic)
+
+    def test_long_transcript_cue_can_link_to_multiple_official_rows(self) -> None:
+        cue = transcription.SubtitleCue
+        official = [cue("1", 0, 2, "Put the kettle on."), cue("2", 2, 4, "I need some tea.")]
+        transcript = [cue("1", 0, 4, "Put the kettle on, I need some tea.")]
+        matches = transcription.match_subtitle_cues(official, transcript)
+        self.assertEqual({row: match.transcript_rows for row, match in matches.items()},
+                         {0: (0,), 1: (0,)})
+        self.assertTrue(all(match.automatic for match in matches.values()))
+
+    def test_links_overlapping_official_lines_to_distinct_transcript_cues(self) -> None:
+        cue = transcription.SubtitleCue
+        official = [
+            cue("5", 28.640, 32, "To nie była moja wina."),
+            cue("6", 28.640, 32, '<font color="#16F158">To była wina zaspy.</font>'),
+        ]
+        transcript = [
+            cue("7", 28.120, 29.460, "Ale to nie była moja wina."),
+            cue("8", 29.539, 29.839, "No nie."),
+            cue("9", 30, 31.179, "To była wina Zaspy."),
+            cue("10", 31.839, 32.240, "Oczywiście."),
+        ]
+        matches = transcription.match_subtitle_cues(official, transcript)
+        self.assertEqual(matches[0].transcript_rows, (0,))
+        self.assertEqual(matches[1].transcript_rows, (2,))
+        self.assertTrue(all(match.automatic for match in matches.values()))
+
+    def test_exact_phrase_does_not_link_an_unrelated_neighbor(self) -> None:
+        cue = transcription.SubtitleCue
+        official = [cue("16", 74.560, 76.680, "Czekam na dobry wiatr.")]
+        transcript = [
+            cue("15", 74.060, 75.459, "Czekam na dobry wiatr."),
+            cue("16", 75.819, 77.879, "I poszedł!"),
+        ]
+        match = transcription.match_subtitle_cues(official, transcript)[0]
+        self.assertEqual(match.transcript_rows, (0,))
+        self.assertTrue(match.automatic)
+
+    def test_links_exact_greeting_across_a_small_gap(self) -> None:
+        cue = transcription.SubtitleCue
+        official = [cue("18", 80.920, 82.4, "Cześć!")]
+        transcript = [
+            cue("18", 79.260, 80.299, "Cześć!"),
+            cue("19", 81.519, 84.099, "Cześć. Cześć. Uwaga."),
+        ]
+        match = transcription.match_subtitle_cues(official, transcript)[0]
+        self.assertEqual(match.transcript_rows, (0,))
+        self.assertTrue(match.automatic)
+
+    def test_larger_gap_needs_review_even_for_an_exact_match(self) -> None:
+        cue = transcription.SubtitleCue
+        official = [cue("1", 10, 11, "Cześć!")]
+        transcript = [cue("1", 12, 12.5, "Cześć!")]
+        self.assertFalse(transcription.match_subtitle_cues(official, transcript)[0].automatic)
+
+    def test_repeated_timed_words_remain_ambiguous(self) -> None:
+        cue = transcription.SubtitleCue
+        official = [cue("1", 10, 12, "Yes.")]
+        transcript = [cue("1", 10, 11, "Yes."), cue("2", 11, 12, "Yes.")]
+        matches = transcription.match_subtitle_cues(official, transcript)
+        self.assertFalse(matches[0].automatic)
+
+    def test_distant_lookalike_is_not_a_candidate(self) -> None:
+        cue = transcription.SubtitleCue
+        official = [cue("1", 10, 12, "Turn the lights out.")]
+        transcript = [cue("1", 40, 42, "Turn the lights out.")]
+        self.assertEqual(transcription.match_subtitle_cues(official, transcript), {})
 
 
 class TranscriptionUtilsTests(unittest.TestCase):
@@ -57,6 +277,77 @@ class TranscriptionUtilsTests(unittest.TestCase):
             transcription.is_youtube_url("https://www.youtube.com/watch?v=example")
         )
         self.assertFalse(transcription.is_youtube_url("https://example.com/video"))
+
+    def test_cohere_uses_silero_chunks_and_offsets_cues_and_words(self) -> None:
+        import numpy as np
+
+        audio = np.zeros(48_000, dtype=np.float32)
+        regions = [{"start": 4_000, "end": 16_000}, {"start": 24_000, "end": 40_000}]
+
+        def decode_chunks(command, **kwargs):
+            np.testing.assert_array_equal(np.load(command[-3]), audio)
+            self.assertEqual(json.loads(kwargs["input"]), [[4_000, 16_000], [24_000, 40_000]])
+            self.assertEqual(command[-2:], ["auto", "pl"])
+            return SimpleNamespace(stdout=json.dumps([
+                {"text": "Dzień dobry.", "words": [["Dzień", [0.125, 0.250]], ["dobry.", [0.250, 0.625]]],
+                 "fully_aligned": True},
+                {"text": "Do widzenia.", "words": [["Do", [0.125, 0.250]]], "fully_aligned": False},
+            ]))
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "transcript.srt"
+            with (
+                patch("transcription_utils.prepare_audio", return_value="episode"),
+                patch("transcription_utils.extract_audio_range"),
+                patch("transcription_utils.apply_source_separation", return_value=Path("vocals.wav")),
+                patch("transcription_utils.cohere_python", return_value=Path("worker-python")),
+                patch("faster_whisper.audio.decode_audio", return_value=audio) as decode,
+                patch("faster_whisper.vad.get_speech_timestamps", return_value=regions) as vad,
+                patch("transcription_utils.subprocess.run", side_effect=decode_chunks),
+            ):
+                transcription.main([
+                    "video.mp4", "--asr", "cohere", "--save-word-timings",
+                    "--start", "60", "--end", "63", "--chunk-length", "20", "-o", str(output),
+                ])
+            cues = transcription.parse_srt(output.read_text(encoding="utf-8"))
+            words = transcription.read_word_timings(
+                output, hashlib.sha256(output.read_bytes()).hexdigest(), len(cues),
+            )
+        decode.assert_called_once_with("vocals.wav", sampling_rate=16_000)
+        self.assertEqual(vad.call_args.args[1].max_speech_duration_s, 20)
+        self.assertEqual([(cue.start, cue.end, cue.text) for cue in cues], [
+            (60.375, 60.875, "Dzień dobry."), (61.5, 62.5, "Do widzenia."),
+        ])
+        self.assertEqual(words[0][0], transcription.SubtitleWord(60.375, 60.5, "Dzień"))
+
+    def test_cohere_splits_aligned_cues_at_a_pause(self) -> None:
+        words = (
+            transcription.SubtitleWord(0.1, 0.4, "Dzień"),
+            transcription.SubtitleWord(0.4, 0.7, "dobry."),
+            transcription.SubtitleWord(1.5, 2.0, "Cześć!"),
+        )
+        self.assertEqual(
+            transcription.cohere_cues("Dzień dobry. Cześć!", words, retain_words=True),
+            [
+                transcription.SubtitleSegment(0.1, 0.7, "Dzień dobry.", words[:2]),
+                transcription.SubtitleSegment(1.5, 2.0, "Cześć!", words[2:]),
+            ],
+        )
+
+    def test_saves_the_same_preprocessed_audio_used_for_transcription(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            processed = root / "vocals.wav"
+            processed.write_bytes(b"final separation output")
+            output = root / "transcript.srt"
+            with (
+                patch("transcription_utils.prepare_audio", return_value="episode"),
+                patch("transcription_utils.apply_source_separation", return_value=processed),
+                patch("transcription_utils.transcribe_audio", return_value=[]) as transcribe,
+            ):
+                transcription.main(["video.mp4", "-o", str(output), "--save-transcription-audio"])
+            self.assertEqual(transcribe.call_args.args[0], processed)
+            self.assertEqual(output.with_suffix(".audio").read_bytes(), processed.read_bytes())
 
     def test_parses_mute_interval(self) -> None:
         self.assertEqual(transcription.parse_interval("1.5:3"), (1.5, 3.0))

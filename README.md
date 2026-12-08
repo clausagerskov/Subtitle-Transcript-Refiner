@@ -72,6 +72,7 @@ following assumptions:
 ## Repository layout
 
 - `transcription_utils.py` — reusable pipeline and command-line interface.
+- `subtitle_matcher_gui.py` — desktop app for transcribing and linking cues.
 - `speaker_attribution.py` — experimental episode-local voice/color model.
 - `transcribe.ipynb` — thin manual notebook runner.
 - `test_transcription_utils.py` — unit and regression tests.
@@ -209,6 +210,100 @@ not use it.
 
 The CLI creates transcription evidence. It does not automatically rewrite an
 official subtitle file; use agent mode for evidence-based refinement.
+
+### Cohere Transcribe 2 for Polish
+
+Install the optional backend in its own Python environment:
+
+```powershell
+.\.venv\Scripts\python.exe -m venv models/cohere-venv
+.\models\cohere-venv\Scripts\python.exe -m pip install -r requirements-cohere.txt
+```
+
+Run a short transcription:
+
+```powershell
+.\.venv\Scripts\python.exe transcription_utils.py video.mp4 --asr cohere --end 30 --save-word-timings -o sample.srt
+```
+
+The backend runs Cohere locally in verbatim mode and uses Silero VAD by default.
+It defaults to Polish, supports `--no-vad` and `--save-word-timings`, and accepts
+the same audio preparation and source-range options as Whisper. Use
+`--chunk-length` to control the input window, up to 34 seconds before VAD padding.
+The `--initial-prompt` option applies to Whisper.
+
+The first run downloads the Cohere Transcribe 2 2B checkpoint. For an offline
+installation, place the downloaded model in `models/cohere-transcribe-2.0/` or
+set `COHERE_MODEL` to its local path. Set `COHERE_PYTHON` to use a different
+Python environment. Cohere selects CUDA when available and otherwise uses CPU.
+Install a CUDA-enabled PyTorch build in the Cohere environment to use
+`--device cuda`. [Cohere model card](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)
+
+In the desktop app, choose **Cohere Transcribe 2** from **ASR**, then click **Transcribe**.
+
+### Desktop cue matcher
+
+Launch the app from the repository root with Python's Tkinter installed:
+
+```powershell
+.\.venv\Scripts\python.exe subtitle_matcher_gui.py
+```
+
+1. Select the video and the official SRT. Choose the spoken language and
+   optionally a time range. Press **Transcribe** to generate the transcript and
+   populate the right pane.
+2. Select an official cue on the left to see its linked transcript cues on the
+   right. The app links clear matches using timestamps and fuzzy text matching.
+   For a row marked **Review**, use **Select suggested cues** to inspect the
+   proposed match. Use Ctrl or Shift to select multiple transcript cues, then
+   choose **Link selected cues**. Unlinked transcript cues remain visible.
+   **Match unlinked cues** fills clear gaps in a reopened session and preserves
+   existing links.
+3. Use **Save links** to keep a JSON session. **Open session** reloads the
+   original SRTs and your saved links. Keep both SRTs at their original paths.
+
+Cue matching is deterministic. Transcription runs the existing Whisper CLI and
+saves its output in an individual run folder under `outputs/`.
+
+With your model server running, click **Refine subtitles** after transcription
+and matching. In **Refinement settings**, choose an OpenAI-compatible API URL
+and model ID. The default endpoint is `http://127.0.0.1:11434/v1`. The app uses
+the server's model automatically when it lists exactly one.
+
+The screen shows **Official subtitles**, **Transcript**, and **Proposed SRT**
+from left to right. The proposed pane starts with the official text and updates
+as the model reviews linked wording differences and unlinked speech. Selecting
+an official cue highlights the corresponding proposed cue.
+
+The LangGraph workflow assesses transcript evidence first. It requests proposed
+wording only when the assessment supports a change. Invalid replies are retried
+with the validation error. A proposal retry reuses its assessment within the
+same run. Each click of **Refine subtitles** starts a fresh model run. The batch
+keeps working through the other cues. The proposed pane shows only SRT cues, and the
+status line counts any skipped items. Failed reviews are labeled in red on
+the corresponding row in **Proposed SRT** for linked cues or **Transcript**
+for unlinked speech. Selecting the row shows the reason. Proposals are
+displayed separately from the input files.
+
+The **Speaker assignment** tab is currently disabled. Its implementation
+uses FFmpeg to extract each original SRT cue's audio
+interval from the video. ERes2Net creates one voice fingerprint per usable clip,
+and sherpa-onnx FastClustering groups the fingerprints across all cues in the run.
+This estimates one speaker per cue. Very short or silent clips and clips without
+a usable fingerprint are marked **Unknown**. Each cue appears as one row,
+including cues whose text spans multiple lines.
+
+Select an official cue to highlight its original interval on the timeline.
+Click **Play cue** or press Space to hear that interval. Playback uses `ffplay`
+from FFmpeg. Speaker assignment can run before transcription and leaves the
+original SRT intact.
+
+Install the project's requirements and place
+`3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx` under
+`models/diarization/`. [Speaker embedding model release](https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx)
+
+Set `SUBTITLE_DIARIZATION_MODELS` to use another directory with the same layout.
+Inference runs locally after setup.
 
 ### Notebook
 

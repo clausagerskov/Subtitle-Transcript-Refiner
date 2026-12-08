@@ -6,11 +6,15 @@ import html
 import json
 import math
 import re
-from dataclasses import asdict, dataclass
+from collections import Counter
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import TYPE_CHECKING, Callable, Iterable, Sequence
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from transcription_utils import SubtitleCue
 
 
 DEFAULT_SPEAKER = "__default__"
@@ -345,27 +349,34 @@ class TrainedAttributor:
     reference_counts: dict[str, int]
     reference_seconds: dict[str, float]
     skipped_cues: int
+    reference_cues: tuple[ReferenceCue, ...] = ()
 
     def predict(
         self, start: float, end: float, text: str
     ) -> SpeakerPrediction:
+        prediction, _ = self.predict_with_feature(start, end, text)
+        return prediction
+
+    def predict_with_feature(
+        self, start: float, end: float, text: str
+    ) -> tuple[SpeakerPrediction, np.ndarray | None]:
         local_start = start - self.timeline_offset
         local_end = end - self.timeline_offset
         if local_start < 0 or local_end > len(self.audio) / 16_000:
             return SpeakerPrediction(
                 start, end, text, None, None, None, False, "outside_audio"
-            )
+            ), None
         if end - start < 0.35:
             return SpeakerPrediction(
                 start, end, text, None, None, None, False, "too_short"
-            )
+            ), None
         samples = self.audio[round(local_start * 16_000) : round(local_end * 16_000)]
         try:
             feature = extract_voice_feature(samples)
         except ValueError as error:
             return SpeakerPrediction(
                 start, end, text, None, None, None, False, str(error)
-            )
+            ), None
         label, score, margin, accepted = self.model.predict_feature(feature)
         return SpeakerPrediction(
             start,
@@ -376,7 +387,7 @@ class TrainedAttributor:
             margin,
             accepted,
             "accepted" if accepted else "below_threshold",
-        )
+        ), feature
 
 
 def train_attributor(
@@ -389,12 +400,11 @@ def train_attributor(
     min_reference_seconds: float = 4.0,
     min_confidence: float = 0.80,
     min_margin: float = 0.20,
+    progress: Callable[[str], None] | None = None,
 ) -> TrainedAttributor:
     """Train an episode-local model from safe official subtitle cues."""
     from faster_whisper.audio import decode_audio
 
-    audio = decode_audio(str(audio_path))
-    audio_end = timeline_offset + len(audio) / 16_000
     spans = parse_srt_spans(reference_srt)
     parsed = parse_reference_srt(reference_srt)
     non_overlapping = exclude_overlapping_references(parsed, spans)
@@ -403,13 +413,30 @@ def train_attributor(
         for cue in non_overlapping
         if cue.end - cue.start >= min_cue_seconds
         and cue.start >= timeline_offset
-        and cue.end <= audio_end
     ]
+    candidate_counts = Counter(cue.label for cue in candidates)
+    candidate_seconds = Counter()
+    for cue in candidates:
+        candidate_seconds[cue.label] += cue.end - cue.start
+    if sum(count >= min_reference_cues and candidate_seconds[label] >= min_reference_seconds
+           for label, count in candidate_counts.items()) < 2:
+        raise ValueError(
+            "Speaker attribution needs at least two labels with sufficient references "
+            f"({min_reference_cues} non-overlapping cues and "
+            f"{min_reference_seconds:g} seconds per label)."
+        )
+    if progress:
+        progress("Decoding source audio…")
+    audio = decode_audio(str(audio_path))
+    audio_end = timeline_offset + len(audio) / 16_000
+    candidates = [cue for cue in candidates if cue.end <= audio_end]
 
     raw_features: list[np.ndarray] = []
     raw_labels: list[str] = []
     raw_cues: list[ReferenceCue] = []
-    for cue in candidates:
+    for index, cue in enumerate(candidates, 1):
+        if progress and (index == 1 or index % 10 == 0 or index == len(candidates)):
+            progress(f"Extracting official reference features ({index}/{len(candidates)})…")
         start = round((cue.start - timeline_offset) * 16_000)
         end = round((cue.end - timeline_offset) * 16_000)
         try:
@@ -456,7 +483,57 @@ def train_attributor(
         reference_counts={label: counts[label] for label in sorted(eligible)},
         reference_seconds={label: seconds[label] for label in sorted(eligible)},
         skipped_cues=len(spans) - len(selected),
+        reference_cues=tuple(raw_cues[index] for index in selected),
     )
+
+
+@dataclass(frozen=True)
+class SpeakerPlotCue:
+    identifier: str
+    reference: bool
+    prediction: SpeakerPrediction
+    position: tuple[float, float] | None = None
+
+
+def speaker_plot_cues(
+    audio_path: Path,
+    reference_srt: Path,
+    transcript: Sequence[SubtitleCue],
+    *,
+    progress: Callable[[str], None] | None = None,
+) -> list[SpeakerPlotCue]:
+    """Classify transcript cues and jointly project their features and references."""
+    attributor = train_attributor(audio_path, reference_srt, progress=progress)
+    samples = [
+        SpeakerPlotCue(cue.identifier, True, SpeakerPrediction(
+            cue.start, cue.end, cue.text, cue.label, None, None, True, "reference"
+        ))
+        for cue in attributor.reference_cues
+    ]
+    feature_rows = list(attributor.model.scaled_features)
+    plotted_rows = list(range(len(samples)))
+    for index, cue in enumerate(transcript, 1):
+        if progress and (index == 1 or index % 10 == 0 or index == len(transcript)):
+            progress(f"Assigning transcript speakers ({index}/{len(transcript)})…")
+        prediction, feature = attributor.predict_with_feature(cue.start, cue.end, cue.text)
+        if feature is not None:
+            plotted_rows.append(len(samples))
+            feature_rows.append(attributor.model.scaler.transform(feature.reshape(1, -1))[0])
+        samples.append(SpeakerPlotCue(cue.identifier, False, prediction))
+
+    if progress:
+        progress(f"Computing 2D t-SNE for {len(plotted_rows)} cues…")
+    from sklearn.manifold import TSNE
+    from threadpoolctl import threadpool_limits
+
+    with threadpool_limits(limits=4):
+        projection = TSNE(
+            n_components=2, perplexity=min(30, max(1, (len(plotted_rows) - 1) // 3)),
+            init="random", random_state=0,
+        ).fit_transform(np.vstack(feature_rows))
+    for row, (x, y) in zip(plotted_rows, projection):
+        samples[row] = replace(samples[row], position=(float(x), float(y)))
+    return samples
 
 
 def styled_text(

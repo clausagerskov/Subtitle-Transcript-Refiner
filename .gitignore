@@ -51,6 +51,7 @@ trash/
 *.srt
 *.vtt
 *.speakers.json
+*.words.json
 
 # Logs and temporary files
 *.log

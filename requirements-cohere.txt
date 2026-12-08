@@ -1,0 +1,4 @@
+torch>=2.6
+torchaudio>=2.6
+tqdm
+transformers[torch,audio] @ git+https://github.com/huggingface/transformers.git@5cae48904109d566abca842923786e7fd63fd16c
