@@ -254,7 +254,7 @@ Launch the app from the repository root with Python's Tkinter installed:
    populate the right pane.
 2. Select an official cue on the left to see its linked transcript cues on the
    right. The app links clear matches using timestamps and fuzzy text matching.
-   For a row marked **Review**, use **Select suggested cues** to inspect the
+   For a row marked **Suggested**, use **Select suggested cues** to select the
    proposed match. Use Ctrl or Shift to select multiple transcript cues, then
    choose **Link selected cues**. Unlinked transcript cues remain visible.
    **Match unlinked cues** fills clear gaps in a reopened session and preserves
@@ -272,18 +272,17 @@ the server's model automatically when it lists exactly one.
 
 The screen shows **Official subtitles**, **Transcript**, and **Proposed SRT**
 from left to right. The proposed pane starts with the official text and updates
-as the model reviews linked wording differences and unlinked speech. Selecting
+as the model reviews linked wording differences. Selecting
 an official cue highlights the corresponding proposed cue.
 
-The LangGraph workflow assesses transcript evidence first. It requests proposed
-wording only when the assessment supports a change. Invalid replies are retried
-with the validation error. A proposal retry reuses its assessment within the
-same run. Each click of **Refine subtitles** starts a fresh model run. The batch
-keeps working through the other cues. The proposed pane shows only SRT cues, and the
-status line counts any skipped items. Failed reviews are labeled in red on
-the corresponding row in **Proposed SRT** for linked cues or **Transcript**
-for unlinked speech. Selecting the row shows the reason. Proposals are
-displayed separately from the input files.
+The LangGraph workflow uses the links already in place when refinement starts.
+It assesses each linked wording difference and runs a refinement step when the
+assessment supports a change. Refinement edits the matched official cue and
+preserves its timing, line layout, and markup. Unlinked official cues pass through in
+their original form. The app applies the model's final wording to the selected
+text slots.
+Each click of **Refine subtitles** starts a fresh model run. Failed reviews are
+marked in **Proposed SRT**. Select a failed row to see the reason.
 
 The **Speaker assignment** tab is currently disabled. Its implementation
 uses FFmpeg to extract each original SRT cue's audio

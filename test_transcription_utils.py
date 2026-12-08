@@ -205,6 +205,65 @@ class SubtitleMatchingTests(unittest.TestCase):
         self.assertEqual(match.transcript_rows, (0,))
         self.assertTrue(match.automatic)
 
+    def test_links_exact_lines_inside_longer_asr_cues(self) -> None:
+        cue = transcription.SubtitleCue
+        official = [
+            cue("6", 119.64, 124.88, "Ciągle mi o tym szef przypomina.\nMój też często to powtarza."),
+            cue("7", 133.64, 136.6, "Może serniczka?\nGrzech nie spróbować."),
+        ]
+        transcript = [
+            cue("8", 114.87, 122.43, "Z ludźmi pracuję, prezencję muszę trzymać, formę, ciągle mi o tym szef przypomina."),
+            cue("9", 122.67, 124.17, "Mój też czas to to powtarza."),
+            cue("10", 124.81, 134.24, "No właśnie. Może serniczka?"),
+            cue("11", 135.34, 136.78, "Słowo, że grzej nie spróbować."),
+        ]
+        matches = transcription.match_subtitle_cues(official, transcript)
+        self.assertEqual(matches[0].transcript_rows, (0, 1))
+        self.assertEqual(matches[1].transcript_rows, (2, 3))
+        self.assertTrue(all(match.automatic for match in matches.values()))
+
+    def test_links_a_transcript_phrase_inside_an_official_cue_when_times_overlap(self) -> None:
+        cue = transcription.SubtitleCue
+        official = [cue("1", 10, 14, "Nie wiem, czy mam zadzwonić jutro o tej samej porze.")]
+        transcript = [cue("2", 11, 12, "Zadzwonić jutro.")]
+        match = transcription.match_subtitle_cues(official, transcript)[0]
+        self.assertEqual(match.transcript_rows, (0,))
+        self.assertTrue(match.automatic)
+
+        transcript.append(cue("3", 12, 13, "Zadzwonić jutro."))
+        self.assertFalse(transcription.match_subtitle_cues(official, transcript)[0].automatic)
+        self.assertFalse(transcription.match_subtitle_cues(
+            official, [cue("2", 8.5, 9.5, "Zadzwonić jutro.")],
+        )[0].automatic)
+
+    def test_groups_speech_across_a_pause_within_one_official_cue(self) -> None:
+        cue = transcription.SubtitleCue
+        official = [cue("9", 139.96, 145.48, "Jak miałbym grzeszyć, to spróbuję.\nProszę.")]
+        transcript = [
+            cue("13", 139.979, 141.58, "Jak nie obrę grzesić, to może spróbuję."),
+            cue("14", 144.81, 145.25, "Proszę."),
+        ]
+        match = transcription.match_subtitle_cues(official, transcript)[0]
+        self.assertEqual(match.transcript_rows, (0, 1))
+        self.assertTrue(match.automatic)
+
+    def test_group_can_extend_a_good_match_with_a_fuzzy_ending(self) -> None:
+        cue = transcription.SubtitleCue
+        official = [cue(
+            "12", 158.32, 165.44,
+            '<font color="aqua">Mamusia robi jeszcze taki sernik</font>\n'
+            '<font color="aqua">z polewą czekoladową. Niebo w gębie.</font>',
+        )]
+        transcript = [
+            cue("20", 156.909, 157.61, "Bardzo dobre."),
+            cue("21", 160.93, 164.61, "Mamusia robi taki sernik z polerą czekoladową, koniecznie koszką."),
+            cue("22", 164.669, 165.629, "Nie bo w dębie."),
+            cue("23", 166.75, 167.59, "Dobry, dobry."),
+        ]
+        match = transcription.match_subtitle_cues(official, transcript)[0]
+        self.assertEqual([transcript[row].identifier for row in match.transcript_rows], ["21", "22"])
+        self.assertTrue(match.automatic)
+
     def test_links_exact_greeting_across_a_small_gap(self) -> None:
         cue = transcription.SubtitleCue
         official = [cue("18", 80.920, 82.4, "Cześć!")]

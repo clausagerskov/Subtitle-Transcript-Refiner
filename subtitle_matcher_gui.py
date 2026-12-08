@@ -325,7 +325,9 @@ class SubtitleMatcher(tk.Tk):
             command=self.play_transcript_line, state="disabled",
         )
         self.play_transcript_button.grid(row=3, column=0, sticky="w", pady=(6, 0))
-        self.proposed = self.build_pane(panes, "Proposed SRT", "browse", status_label="Proposal")
+        self.proposed = self.build_pane(
+            panes, "Proposed SRT", "browse", status_label="Proposal", scroll_detail=True,
+        )
         for tree, _ in (self.transcript_pane, self.proposed):
             tree.tag_configure("review_failed", foreground="#982b25")
         self.left[0].bind("<<TreeviewSelect>>", self.show_left_link)
@@ -348,7 +350,7 @@ class SubtitleMatcher(tk.Tk):
         ttk.Label(actions, textvariable=self.summary).pack(side="right")
         ttk.Label(frame, textvariable=self.status, wraplength=810).grid(row=6, column=0, sticky="w")
 
-    def build_pane(self, parent, title, mode, *, status_label="Link"):
+    def build_pane(self, parent, title, mode, *, status_label="Link", scroll_detail=False):
         pane = ttk.Frame(parent, padding=(0, 0, 8, 0))
         parent.add(pane, weight=1)
         pane.columnconfigure(0, weight=1)
@@ -366,8 +368,15 @@ class SubtitleMatcher(tk.Tk):
         scroll = ttk.Scrollbar(pane, orient="vertical", command=tree.yview)
         scroll.grid(row=1, column=1, sticky="ns")
         tree.configure(yscrollcommand=scroll.set)
-        detail = tk.Text(pane, height=5, width=34, wrap="word", state="disabled", padx=6, pady=5)
-        detail.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        detail = tk.Text(
+            pane, height=10 if scroll_detail else 5, width=34,
+            wrap="word", state="disabled", padx=6, pady=5,
+        )
+        detail.grid(row=2, column=0, columnspan=1 if scroll_detail else 2, sticky="ew", pady=(6, 0))
+        if scroll_detail:
+            detail_scroll = ttk.Scrollbar(pane, orient="vertical", command=detail.yview)
+            detail_scroll.grid(row=2, column=1, sticky="ns", pady=(6, 0))
+            detail.configure(yscrollcommand=detail_scroll.set)
         return tree, detail
 
     def confirm_change(self):
@@ -497,7 +506,7 @@ class SubtitleMatcher(tk.Tk):
         elif link := self.links.get(row):
             status = link["status"]
         else:
-            status = "Review" if row in self.suggestions else "Unlinked"
+            status = "Suggested" if row in self.suggestions else "Unlinked"
         self.left[0].set(str(row), "link", status)
 
     def show_original_proposals(self):
@@ -554,41 +563,29 @@ class SubtitleMatcher(tk.Tk):
             content = f"{cue.identifier}  {start} → {end}  ·  {label}"
             if cue.text:
                 content += f"\n{cue.text}"
+            if cue.assessment_reason:
+                content += f"\n\nAssessment\n{cue.assessment_reason}"
+            if cue.refinement_reason:
+                content += f"\n\nRefinement\n{cue.refinement_reason}"
             if failure:
                 content += f"\n\nModel review failed. {failure}"
         self.fill_detail(self.proposed, content)
 
     def clear_refinement_failures(self):
+        tree = self.proposed[0]
         for key in self.refinement_failures:
-            if key.startswith("official:"):
-                tree = self.proposed[0]
-                if tree.exists(key):
-                    tree.set(key, "link", self.proposal_rows[key].status)
-                    tree.item(key, tags=())
-            else:
-                tree = self.transcript_pane[0]
-                row = key.removeprefix("transcript:")
-                if tree.exists(row):
-                    if tree.set(row, "link") == "Failed":
-                        tree.set(row, "link", "Unlinked")
-                    tree.item(row, tags=())
+            if tree.exists(key):
+                tree.set(key, "link", self.proposal_rows[key].status)
+                tree.item(key, tags=())
         self.refinement_failures.clear()
         self.show_proposal_detail()
-        self.show_detail(self.transcript_pane, self.transcript)
 
     def mark_refinement_failure(self, key, reason):
         self.refinement_failures[key] = reason
-        if key.startswith("official:"):
-            tree = self.proposed[0]
-            tree.set(key, "link", "Failed")
-            tree.item(key, tags=("review_failed",))
-            self.show_proposal_detail()
-        else:
-            tree = self.transcript_pane[0]
-            row = key.removeprefix("transcript:")
-            tree.set(row, "link", "Failed")
-            tree.item(row, tags=("review_failed",))
-            self.show_detail(self.transcript_pane, self.transcript)
+        tree = self.proposed[0]
+        tree.set(key, "link", "Failed")
+        tree.item(key, tags=("review_failed",))
+        self.show_proposal_detail()
 
     def update_buttons(self):
         busy = self.running or self.speaker_running or self.refining
@@ -620,12 +617,7 @@ class SubtitleMatcher(tk.Tk):
             cue = cues[row]
             start = tx.format_srt_timestamp(cue.start)
             end = tx.format_srt_timestamp(cue.end)
-            block = f"{cue.identifier}  {start} → {end}\n{cue.text}"
-            if pane is self.transcript_pane:
-                failure = self.refinement_failures.get(f"transcript:{row}")
-                if failure:
-                    block += f"\n\nModel review failed. {failure}"
-            content.append(block)
+            content.append(f"{cue.identifier}  {start} → {end}\n{cue.text}")
         self.fill_detail(pane, "\n\n".join(content))
 
     @staticmethod
@@ -651,7 +643,12 @@ class SubtitleMatcher(tk.Tk):
         self.update_ignore_button()
         row = self.selected_left()
         link = self.links.get(row)
-        self.select_rows(self.transcript_pane[0], link["rows"] if link else ())
+        if link:
+            rows = link["rows"]
+        else:
+            suggestion = self.suggestions.get(row)
+            rows = suggestion.transcript_rows if suggestion else ()
+        self.select_rows(self.transcript_pane[0], rows)
         proposed = self.proposed[0]
         if (key := f"official:{row}") in self.proposal_rows:
             proposed.selection_set(key)

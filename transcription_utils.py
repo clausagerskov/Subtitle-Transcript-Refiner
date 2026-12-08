@@ -135,6 +135,9 @@ class _CueCandidate:
     similarity: float
     gap: float
     exact: bool
+    phrase_anchor: bool
+    line_anchor: bool
+    matched_words: int
 
 
 _CUE_MATCH_WINDOW = 1.5
@@ -148,13 +151,40 @@ def _candidate_score(
     right_end: float,
     right_text: str,
     rows: tuple[int, ...],
+    official_lines: tuple[str, ...],
+    overlapping_parts: tuple[str, ...],
 ) -> _CueCandidate:
     exact = left_text == right_text
     contained = left_word_count >= 3 and f" {left_text} " in f" {right_text} "
-    similarity = (
-        1.0 if exact or contained
-        else SequenceMatcher(None, left_text, right_text, autojunk=False).ratio()
+    if exact or contained:
+        similarity = 1.0
+        matched_words = left_word_count
+    else:
+        left_words = left_text.split()
+        right_words = right_text.split()
+        blocks = SequenceMatcher(None, left_words, right_words, autojunk=False).get_matching_blocks()[:-1]
+        matched_words = sum(block.size for block in blocks)
+        start, end = 0, len(right_words)
+        if blocks:
+            first, last = blocks[0], blocks[-1]
+            if first.a == 0 and first.size >= 2:
+                start = first.b
+            if last.a + last.size == len(left_words) and last.size >= 2:
+                end = last.b + last.size
+        # A long ASR cue can include the preceding or following line of dialogue.
+        # Score the aligned portion while keeping the full cue as evidence.
+        aligned_text = " ".join(right_words[start:end])
+        alignment = SequenceMatcher(None, left_text, aligned_text, autojunk=False)
+        matched = sum(block.size for block in alignment.get_matching_blocks())
+        # Reward coverage of the official dialogue without lowering the ordinary similarity.
+        coverage_weighted = 5 * matched / (4 * len(left_text) + len(aligned_text))
+        similarity = max(alignment.ratio(), coverage_weighted)
+    overlapping_text = f" {' '.join(overlapping_parts)} "
+    exact_lines = [line for line in official_lines if f" {line} " in overlapping_text]
+    phrase_anchor = any(len(line.split()) >= 2 for line in exact_lines) or any(
+        len(part.split()) >= 2 and f" {part} " in f" {left_text} " for part in overlapping_parts
     )
+    line_anchor = bool(set(exact_lines).intersection(overlapping_parts))
     overlap = max(0.0, min(cue.end, right_end) - max(cue.start, right_start))
     gap = max(0.0, right_start - cue.end, cue.start - right_end)
     span = max(cue.end, right_end) - min(cue.start, right_start)
@@ -164,7 +194,7 @@ def _candidate_score(
     else:
         timing = 0.4 * (1 - gap / _CUE_MATCH_WINDOW)
     score = 0.8 * similarity + 0.2 * timing - 0.02 * (len(rows) - 1)
-    return _CueCandidate(rows, score, similarity, gap, exact)
+    return _CueCandidate(rows, score, similarity, gap, exact, phrase_anchor, line_anchor, matched_words)
 
 
 def match_subtitle_cues(
@@ -188,6 +218,9 @@ def match_subtitle_cues(
         if not left_text:
             continue
         left_word_count = len(left_text.split())
+        official_lines = tuple(
+            line for text in cue.text.splitlines() if (line := normalized_dialogue(text))
+        )
         earliest = bisect_left(max_ends, cue.start - _CUE_MATCH_WINDOW)
         latest = bisect_right(starts, cue.end + _CUE_MATCH_WINDOW)
         candidates = {}
@@ -197,15 +230,22 @@ def match_subtitle_cues(
                 continue
             for stop in range(first + 1, min(latest, first + 4) + 1):
                 last = ordered[stop - 1][1]
-                if last.start > right_end + _CUE_MATCH_WINDOW:
+                if last.start > right_end + _CUE_MATCH_WINDOW and not (
+                    right_end > cue.start and last.start < cue.end
+                ):
                     break
                 right_end = max(right_end, last.end)
                 right_text = " ".join(word for word in words[first:stop] if word)
                 if not right_text or not words[first] or not words[stop - 1]:
                     continue
                 rows = tuple(sorted(index for index, _ in ordered[first:stop]))
+                overlapping_parts = tuple(
+                    words[index] for index in range(first, stop)
+                    if words[index] and ordered[index][1].start < cue.end and ordered[index][1].end > cue.start
+                )
                 candidates[first, stop] = _candidate_score(
-                    cue, left_text, left_word_count, starts[first], right_end, right_text, rows
+                    cue, left_text, left_word_count, starts[first], right_end, right_text, rows,
+                    official_lines, overlapping_parts,
                 )
         # A longer group should only compete when it adds matching text.
         ranked = [
@@ -223,11 +263,19 @@ def match_subtitle_cues(
             continue
         ranked.sort(key=lambda candidate: candidate.score, reverse=True)
         best = ranked[0]
-        runner_up = ranked[1].score if len(ranked) > 1 else 0.0
+        # A subgroup is part of the winning match only if the other cues add
+        # matching words. An extra occurrence of the same words can still be ambiguous.
+        best_rows = set(best.rows)
+        runner_up = next((candidate.score for candidate in ranked[1:]
+                          if not set(candidate.rows) < best_rows
+                          or candidate.matched_words >= best.matched_words), 0.0)
         close_enough = best.gap == 0 or (best.exact and best.gap <= 0.8)
+        enough_text = best.phrase_anchor or (
+            best.score >= 0.72 and (best.similarity >= 0.78 or best.line_anchor and len(best.rows) > 1)
+        )
         automatic = (
-            best.similarity >= 0.78 and best.score >= 0.72 and best.score - runner_up >= 0.055
-            and close_enough and (left_word_count > 1 or best.exact)
+            enough_text and best.score - runner_up >= 0.055 and close_enough
+            and (left_word_count > 1 or best.exact)
         )
         matches[official_row] = CueMatch(best.rows, best.score, automatic)
     return matches
